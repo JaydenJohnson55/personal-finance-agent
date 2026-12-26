@@ -1,0 +1,4 @@
+# Needed for tests and the chart. "anthropic" is only for --ai.
+matplotlib>=3.8
+pytest>=8
+anthropic>=0.40

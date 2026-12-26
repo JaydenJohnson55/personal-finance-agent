@@ -6,6 +6,7 @@ Each function here is a "tool" the agent can call:
 """
 
 import csv
+import math
 import re
 import statistics
 from collections import defaultdict
@@ -28,17 +29,54 @@ NEEDS = {"Rent", "Groceries", "Transport", "Phone & Insurance"}
 WANTS = {"Dining", "Subscriptions", "Fitness", "Shopping", "Uncategorized"}
 
 
+MAX_ROWS = 100_000
+
+
+class BankFileError(ValueError):
+    """The file isn't a bank export this tool can read. The message says which line and why."""
+
+
+def clean_text(s, limit=120):
+    """Merchant names come from outside, so drop control characters (they can hijack a terminal) and cap the length."""
+    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]", " ", s or "")).strip()[:limit]
+
+
+def parse_amount(s):
+    """'$1,234.50', '(12.00)' and '-12' are all fine. 'nan' and 'inf' are not: they would silently break every total."""
+    raw = (s or "").strip()
+    neg = raw.startswith("(") and raw.endswith(")")
+    value = float(raw.strip("()").replace("$", "").replace(",", ""))
+    if not math.isfinite(value):
+        raise ValueError("amount is not a real number")
+    return -abs(value) if neg else value
+
+
 def load(path):
-    with open(path, newline="", encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
     txns = []
-    for r in rows:
-        txns.append({
-            "date": date.fromisoformat(r["date"]),
-            "description": r["description"].strip(),
-            "amount": float(r["amount"]),
-        })
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        missing = {"date", "description", "amount"} - set(reader.fieldnames or [])
+        if missing:
+            raise BankFileError(f"missing column(s): {', '.join(sorted(missing))}")
+        for r in reader:
+            if len(txns) >= MAX_ROWS:
+                raise BankFileError(f"more than {MAX_ROWS:,} rows")
+            try:
+                txns.append({"date": date.fromisoformat((r["date"] or "").strip()),
+                             "description": clean_text(r["description"]), "amount": parse_amount(r["amount"])})
+            except ValueError as e:
+                raise BankFileError(f"line {reader.line_num}: {clean_text(str(e))}") from None
     return categorize(txns)
+
+
+def redact(desc):
+    """What the AI model may see: no account numbers, and no names of people you pay."""
+    d = clean_text(desc, 60)
+    person = re.match(r"(?i)^.*?\b(zelle|venmo|cash app|cashapp|paypal|apple cash|wire|transfer)\b", d)
+    if person:
+        kind = "RENT" if re.search(r"(?i)\brent\b", d) else person.group(1).upper()
+        return f"{kind} PAYMENT (name hidden)"
+    return re.sub(r"\d{4,}", "####", d)
 
 
 def merchant_key(desc):

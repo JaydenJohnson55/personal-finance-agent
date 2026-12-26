@@ -1,0 +1,8 @@
+# Real bank exports must never be committed. Only the fictional sample is allowed.
+*.csv
+!bank_export.csv
+*.ofx
+*.qfx
+.env
+__pycache__/
+.pytest_cache/
